@@ -11,6 +11,18 @@ createServer(async (request, response) => {
   if (request.method === 'GET' && url.pathname === '/api/rooms') {
     return send(response, 200, db.prepare('SELECT * FROM rooms').all());
   }
+  if (request.method === 'GET' && url.pathname === '/api/bookings') {
+    const owner = url.searchParams.get('owner');
+    const sql = `
+      SELECT b.id, b.room_id AS roomId, r.name AS roomName, b.owner, b.title,
+             b.date, b.start_time AS startTime, b.end_time AS endTime
+      FROM bookings b JOIN rooms r ON r.id = b.room_id
+    `;
+    const rows = owner
+      ? db.prepare(`${sql} WHERE b.owner = ? AND b.cancelled_at IS NULL ORDER BY b.date ASC, b.start_time ASC`).all(owner)
+      : db.prepare(`${sql} WHERE b.cancelled_at IS NULL ORDER BY b.date ASC, b.start_time ASC`).all();
+    return send(response, 200, rows);
+  }
   if (request.method === 'POST' && url.pathname === '/api/bookings') {
     let raw = '';
     for await (const chunk of request) raw += chunk;
@@ -19,13 +31,21 @@ createServer(async (request, response) => {
       return send(response, 400, {error: 'Thông tin chưa hợp lệ'});
     }
     const clash = db
-      .prepare('SELECT id FROM bookings WHERE room_id = ? AND date = ? AND start_time < ? AND end_time > ?')
+      .prepare('SELECT id FROM bookings WHERE room_id = ? AND date = ? AND start_time < ? AND end_time > ? AND cancelled_at IS NULL')
       .get(roomId, date, endTime, startTime);
     if (clash) return send(response, 409, {error: 'Phòng đã có người đặt trong giờ này'});
     db.prepare('INSERT INTO bookings (room_id, owner, title, date, start_time, end_time) VALUES (?, ?, ?, ?, ?, ?)').run(
       roomId, owner, title, date, startTime, endTime,
     );
     return send(response, 201, {ok: true});
+  }
+  const cancelMatch = url.pathname.match(/^\/api\/bookings\/(\d+)\/cancel$/);
+  if (request.method === 'PATCH' && cancelMatch) {
+    const result = db
+      .prepare('UPDATE bookings SET cancelled_at = ? WHERE id = ? AND cancelled_at IS NULL')
+      .run(new Date().toISOString(), Number(cancelMatch[1]));
+    if (result.changes === 0) return send(response, 404, {error: 'Không tìm thấy'});
+    return send(response, 200, {ok: true});
   }
   return send(response, 404, {error: 'Không tìm thấy'});
 }).listen(5191, () => console.log('API: http://localhost:5191'));
